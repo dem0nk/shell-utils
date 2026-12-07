@@ -1,13 +1,13 @@
 # Box Utilities (Generalized for HTB, OSCP, THM, etc.)
 # mkbox   — create box directory structure and start tmux session
-# setbox  — manage /etc/hosts entries for target boxes
+# setbox  — manage the /etc/hosts entry for the current target box
 # getports— extract open ports from nmap gnmap output
 
 mkbox() {
     local base_dir="htb" # Default to htb
-    
+
     # Parse flags
-    local OPTIND
+    local OPTIND opt
     while getopts ":HOD:" opt; do
         case ${opt} in
             H ) base_dir="htb" ;;
@@ -29,41 +29,126 @@ mkbox() {
     fi
 
     local box_path="${base_dir}/${box_name}"
-    # Added -A to attach to session if it already exists
-    mkdir -p "$box_path/nmap" && cd "$box_path" && tmux new-session -A -s "$box_name"
+    mkdir -p "$box_path/nmap" && cd "$box_path" || return 1
+
+    if ! command -v tmux >/dev/null 2>&1; then
+        echo "tmux not installed; created $box_path and moved into it."
+        return 0
+    fi
+
+    # tmux doesn't allow '.' or ':' in session names
+    local session="${box_name//[.:]/_}"
+
+    if [ -n "$TMUX" ]; then
+        # Already inside tmux: nesting is not allowed, so create the session
+        # in the background (if needed) and switch this client to it.
+        tmux has-session -t "=$session" 2>/dev/null \
+            || tmux new-session -d -s "$session" -c "$PWD"
+        tmux switch-client -t "=$session"
+    else
+        # -A attaches if the session already exists
+        tmux new-session -A -s "$session"
+    fi
+}
+
+# setbox keeps ONE line in /etc/hosts, marked with a trailing "# setbox" tag,
+# and only ever edits that line. Other entries are never touched.
+SETBOX_HOSTS_FILE="${SETBOX_HOSTS_FILE:-/etc/hosts}"
+_SETBOX_TAG="# setbox"
+
+# Internal: replace the tagged line with <new_line>. Appends it if there is no
+# tagged line yet; deletes the tagged line if <new_line> is empty.
+_setbox_write() {
+    local new_line="$1" tmp
+    tmp="$(mktemp)" || return 1
+    awk -v tag="$_SETBOX_TAG" -v line="$new_line" '
+        function tagged(s) { return substr(s, length(s) - length(tag) + 1) == tag }
+        tagged($0) { if (!done && line != "") print line; done = 1; next }
+        { print }
+        END { if (!done && line != "") print line }
+    ' "$SETBOX_HOSTS_FILE" > "$tmp" || { rm -f "$tmp"; return 1; }
+
+    # tee writes into the existing file, keeping its owner and permissions.
+    if [ -w "$SETBOX_HOSTS_FILE" ]; then
+        tee "$SETBOX_HOSTS_FILE" < "$tmp" >/dev/null
+    else
+        sudo tee "$SETBOX_HOSTS_FILE" < "$tmp" >/dev/null
+    fi
+    local rc=$?
+    rm -f "$tmp"
+    return $rc
+}
+
+# Internal: warn when a hostname also appears on another (untagged) line,
+# because the first matching line in /etc/hosts wins.
+_setbox_warn_dupes() {
+    local h
+    for h in "$@"; do
+        if grep -v -- "$_SETBOX_TAG\$" "$SETBOX_HOSTS_FILE" | grep -qwF -- "$h"; then
+            echo "Warning: $h also appears on another line in $SETBOX_HOSTS_FILE; that line may take priority."
+        fi
+    done
 }
 
 setbox() {
-    if [ "$1" == "-s" ]; then
+    # Read the current tagged line, e.g. "10.10.10.5	box.htb dev.box.htb # setbox"
+    local current
+    current="$(grep -- "$_SETBOX_TAG\$" "$SETBOX_HOSTS_FILE" | tail -n 1)"
+
+    # Split it on whitespace, then drop the last two words ("#" and "setbox").
+    local -a parts hosts
+    parts=(${=current})
+    parts=(${parts[1,-3]})
+    local ip="${parts[1]}"
+    hosts=(${parts[2,-1]})
+
+    if [ "$1" = "-s" ]; then
         if [ -z "$2" ]; then
-            echo "Usage: setbox -s <Subdomain>"
+            echo "Usage: setbox -s <subdomain> [subdomain...]"
             return 1
         fi
-        sudo sed -i "\$s/$/ $2/" /etc/hosts
-        echo "Added $2 to the last entry."
+        if [ -z "$ip" ]; then
+            echo "No setbox entry yet. Run: setbox <IP> <Hostname> first."
+            return 1
+        fi
+        shift
+        local h
+        for h in "$@"; do
+            (( ${hosts[(Ie)$h]} )) || hosts+=("$h")   # skip names already present
+        done
+        _setbox_warn_dupes "$@"
+        _setbox_write "$ip"$'\t'"${hosts[*]} $_SETBOX_TAG" || return 1
+        echo "Added $* to the setbox entry."
 
-    elif [ "$1" == "-r" ]; then
+    elif [ "$1" = "-r" ]; then
         if [ -z "$2" ]; then
             echo "Usage: setbox -r <DomainToRemove>"
             return 1
         fi
         local target="$2"
-        local current_line
-        current_line=$(sudo tail -n 1 /etc/hosts)
+        if [ -z "$ip" ]; then
+            echo "No setbox entry to remove from."
+            return 1
+        fi
 
-        local escaped_target
-        escaped_target=$(printf '%s' "$target" | sed 's/[.[\*^$]/\\&/g')
+        # Keep every hostname that is not an exact match for the target.
+        local -a kept
+        local h
+        for h in "${hosts[@]}"; do
+            [ "$h" = "$target" ] || kept+=("$h")
+        done
 
-        local new_line
-        # Match spaces or tabs, and collapse them properly
-        new_line=$(echo "$current_line" | sed "s/[[:space:]]$escaped_target//g; s/[[:space:]]\{1,\}/ /g; s/[[:space:]]*$//")
+        if [ "${#kept[@]}" -eq "${#hosts[@]}" ]; then
+            echo "$target is not in the setbox entry."
+            return 1
+        fi
 
-        if [ -z "$(echo "$new_line" | awk '{print $2}')" ]; then
-            echo "Warning: No hostnames left. Removing the last line."
-            sudo sed -i '$d' /etc/hosts
+        if [ "${#kept[@]}" -eq 0 ]; then
+            _setbox_write "" || return 1
+            echo "No hostnames left. Removed the setbox entry."
         else
-            sudo sed -i "\$c\\$new_line" /etc/hosts
-            echo "Removed $target from the last entry."
+            _setbox_write "$ip"$'\t'"${kept[*]} $_SETBOX_TAG" || return 1
+            echo "Removed $target from the setbox entry."
         fi
 
     else
@@ -73,11 +158,15 @@ setbox() {
             echo "       setbox -r <DomainToRemove>"
             return 1
         fi
-        local ip="$1"
+        local new_ip="$1"
         shift
-        local hostnames="$*"
-        # Changed sed delimiter to | to avoid conflicts with slashes
-        sudo sed -i "\$ s|.*|$ip\t$hostnames|" /etc/hosts
+        if [[ ! "$new_ip" =~ ^[0-9A-Fa-f:.]+$ ]]; then
+            echo "Error: '$new_ip' doesn't look like an IP address."
+            return 1
+        fi
+        _setbox_warn_dupes "$@"
+        _setbox_write "$new_ip"$'\t'"$* $_SETBOX_TAG" || return 1
+        echo "Set $new_ip -> $*"
     fi
 }
 
@@ -87,6 +176,7 @@ getports() {
         echo "Error: $file not found" >&2
         return 1
     fi
-    grep -oP '\d{1,5}(?=/open)' "$file" | paste -sd ','
-    echo ""
+    # -E (not -P) works with every grep. sort -un removes duplicate ports when
+    # several hosts were scanned. The trailing "-" makes macOS paste read stdin.
+    grep -oE '[0-9]{1,5}/open' "$file" | cut -d/ -f1 | sort -un | paste -sd, -
 }

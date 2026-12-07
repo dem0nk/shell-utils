@@ -1,27 +1,24 @@
 #!/usr/bin/env bash
-set -e
+# Adds (or refreshes) the shell-utils block in .zshrc.
+# Safe to run more than once: an existing block is replaced, so a moved repo
+# folder or a changed block format gets picked up.
+set -eu
+
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
-ZSHRC="$HOME/.zshrc"
-MARKER="# shell-utils"
-END_MARKER="# end shell-utils"
+. "$REPO_DIR/lib/common.sh"
 
-# Ensure .zshrc exists before trying to grep it
-touch "$ZSHRC" 2>/dev/null
-
-if grep -q "$MARKER" "$ZSHRC"; then
-    echo "shell-utils already installed."
-    exit 0
+if ! command -v zsh >/dev/null 2>&1; then
+    echo "Warning: zsh is not installed. shell-utils only works in zsh." >&2
 fi
 
-cat >> "$ZSHRC" <<EOF
- $MARKER
-[ -f "\$HOME/.shell_vars" ] && source "\$HOME/.shell_vars"
-[ -f "\$HOME/.shell_aliases" ] && source "\$HOME/.shell_aliases"
-for f in "$REPO_DIR"/functions/*.zsh; do
-    [ -e "\$f" ] || continue
-    source "\$f"
-done
- $END_MARKER
-EOF
+touch "$ZSHRC"
 
-echo "Installed. Run: source ~/.zshrc"
+if has_block; then
+    remove_block
+    action="Refreshed"
+else
+    action="Installed"
+fi
+
+write_block "$REPO_DIR"
+echo "$action shell-utils in $ZSHRC. Run: source $ZSHRC"

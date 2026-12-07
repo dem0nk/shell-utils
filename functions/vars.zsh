@@ -13,16 +13,22 @@ setvar() {
         return 1
     fi
     local name="$1"
-    local value="$2"
+    shift
+    local value="$*"
 
-    if grep -q "^export $name=" "$VARS_FILE" 2>/dev/null; then
-        sed -i "s|^export $name=.*|export $name=\"$value\"|" "$VARS_FILE"
-    else
-        echo "export $name=\"$value\"" >> "$VARS_FILE"
+    if ! _su_valid_name "$name"; then
+        echo "Error: Invalid variable name '$name'"
+        return 1
     fi
 
+    # Drop the old line, then append the new one.
+    # ${(qq)value} wraps the value in single quotes and escapes any quotes inside,
+    # so values containing " $ & | \ or spaces are stored exactly as typed.
+    _su_remove_prefix "$VARS_FILE" "export $name=" || return 1
+    printf 'export %s=%s\n' "$name" "${(qq)value}" >> "$VARS_FILE"
+
     export "$name=$value"
-    echo "Set $name=$value"
+    print -r -- "Set $name=$value"
 }
 
 rmvar() {
@@ -31,8 +37,12 @@ rmvar() {
         return 1
     fi
     local name="$1"
+    if ! _su_valid_name "$name"; then
+        echo "Error: Invalid variable name '$name'"
+        return 1
+    fi
 
-    sed -i "/^export $name=/d" "$VARS_FILE"
+    _su_remove_prefix "$VARS_FILE" "export $name=" || return 1
     unset "$name"
     echo "Removed $name"
 }
@@ -50,13 +60,22 @@ getvar() {
         echo "Usage: getvar <name>"
         return 1
     fi
-    local value
-    value=$(grep "^export $1=" "$VARS_FILE" 2>/dev/null | cut -d'=' -f2- | tr -d '"')
-    if [ -z "$value" ]; then
-        echo "$1 is not set."
-    else
-        echo "$1=$value"
+    local name="$1"
+    if ! _su_valid_name "$name"; then
+        echo "Error: Invalid variable name '$name'"
+        return 1
     fi
+
+    if ! grep -q "^export $name=" "$VARS_FILE" 2>/dev/null; then
+        echo "$name is not set."
+        return 1
+    fi
+
+    # Load the file in a throwaway subshell and read the value back, so the
+    # shell does the unquoting instead of us guessing with tr/cut.
+    local value
+    value="$(source "$VARS_FILE"; printf '%s' "${(P)name}")"
+    print -r -- "$name=$value"
 }
 
 reloadvars() {

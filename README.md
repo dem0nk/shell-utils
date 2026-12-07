@@ -4,16 +4,32 @@ Personal shell utilities for zsh. Built for HTB, OSCP, and general pentesting wo
 
 ## Install
 
+```zsh
 git clone https://github.com/dem0nk/shell-utils.git
 cd shell-utils && ./install.sh
+```
 
-## Uninstall
-
-./uninstall.sh
+Works on Linux and macOS. Respects `$ZDOTDIR` if your `.zshrc` lives elsewhere.
+Running `install.sh` again is safe: it refreshes the block in `.zshrc` (useful if you moved the repo folder).
 
 ## Update
 
+```zsh
 ./update.sh
+```
+
+Pulls the latest version (fast-forward only, so it never creates merge commits) and refreshes the `.zshrc` block.
+Refuses to run if you have local edits in the repo; `git stash` them first.
+
+## Uninstall
+
+```zsh
+./uninstall.sh           # asks before deleting ~/.shell_vars and ~/.shell_aliases
+./uninstall.sh --keep    # keep them without asking
+./uninstall.sh --purge   # delete them without asking
+```
+
+Then open a new terminal (or run `exec zsh`) to unload the functions.
 
 ---
 
@@ -26,10 +42,13 @@ Utilities for target workflow (directory creation, tmux, and /etc/hosts manageme
 | Function  | Usage                                  | Description                                                                     |
 | --------- | -------------------------------------- | ------------------------------------------------------------------------------- |
 | mkbox     | mkbox [-H \| -O \| -D \<dir\>] \<box\> | Creates target directory structure, cds in, starts tmux session named after box |
-| setbox    | setbox \<ip\> \<host\> [subdomain...]  | Sets last /etc/hosts entry                                                      |
-| setbox -s | setbox -s \<subdomain\>                | Appends subdomain to last entry                                                 |
-| setbox -r | setbox -r \<domain\>                   | Removes domain from last entry                                                  |
+| setbox    | setbox \<ip\> \<host\> [subdomain...]  | Sets the setbox entry in /etc/hosts (adds it if missing)                        |
+| setbox -s | setbox -s \<subdomain\> [...]          | Appends subdomains to the setbox entry                                          |
+| setbox -r | setbox -r \<domain\>                   | Removes a domain from the setbox entry (deletes the line if none are left)      |
 | getports  | getports [file]                        | Extracts open ports from gnmap file, defaults to nmap/init.gnmap                |
+
+`setbox` manages a single line in /etc/hosts tagged with `# setbox` and never touches any other line.
+If you used an older version, delete the old box line from /etc/hosts by hand once.
 
 **`mkbox` Flags:**
 
