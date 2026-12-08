@@ -5,6 +5,7 @@
 
 mkbox() {
     local base_dir="htb" # Default to htb
+    local custom_dir=0   # becomes 1 when -D is used
 
     # Parse flags
     local OPTIND opt
@@ -12,32 +13,47 @@ mkbox() {
         case ${opt} in
             H ) base_dir="htb" ;;
             O ) base_dir="oscp" ;;
-            D ) base_dir="$OPTARG" ;;
-            \? ) echo "Usage: mkbox [-H | -O | -D <dir>] <box-name>"; return 1 ;;
+            D ) base_dir="$OPTARG"; custom_dir=1 ;;
+            \? ) echo "Usage: mkbox [-H | -O | -D <dir>] [box-name]"; return 1 ;;
             : ) echo "Error: -D requires a directory argument."; return 1 ;;
         esac
     done
     shift $((OPTIND -1))
 
     local box_name="$1"
-    if [ -z "$box_name" ]; then
-        echo "Usage: mkbox [-H | -O | -D <dir>] <box-name>"
+    local box_path
+
+    if [ -n "$box_name" ]; then
+        # Road 1: new box → create base/box/nmap
+        box_path="${base_dir}/${box_name}"
+        mkdir -p "$box_path/nmap" || return 1
+    elif [ "$custom_dir" -eq 1 ]; then
+        # Road 2: only -D given → reuse that folder as it is
+        if [ ! -d "$base_dir" ]; then
+            echo "Error: $base_dir does not exist."
+            return 1
+        fi
+        box_path="$base_dir"
+    else
+        echo "Usage: mkbox [-H | -O | -D <dir>] [box-name]"
         echo "  -H  Hack The Box (defaults to htb/)"
         echo "  -O  OSCP (uses oscp/)"
         echo "  -D  Custom directory (e.g., -D thm)"
+        echo "  With -D and no box-name, opens a session in that existing directory."
         return 1
     fi
 
-    local box_path="${base_dir}/${box_name}"
-    mkdir -p "$box_path/nmap" && cd "$box_path" || return 1
+    cd "$box_path" || return 1
 
     if ! command -v tmux >/dev/null 2>&1; then
-        echo "tmux not installed; created $box_path and moved into it."
+        echo "tmux not installed; moved into $PWD."
         return 0
     fi
 
-    # tmux doesn't allow '.' or ':' in session names
-    local session="${box_name//[.:]/_}"
+    # Session is named after the folder we're now in.
+    # tmux doesn't allow '.' or ':' in session names.
+    local session="${PWD:t}"
+    session="${session//[.:]/_}"
 
     if [ -n "$TMUX" ]; then
         # Already inside tmux: nesting is not allowed, so create the session

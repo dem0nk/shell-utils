@@ -55,6 +55,7 @@ If you used an older version, delete the old box line from /etc/hosts by hand on
 - `-H` : Hack The Box (Default). Creates `htb/<box>/nmap`
 - `-O` : OSCP. Creates `oscp/<box>/nmap`
 - `-D` : Custom directory. e.g., `mkbox -D thm <box>` creates `thm/<box>/nmap`
+- `-D` without a box name opens a tmux session in that existing directory, named after it. e.g., `mkbox -D CTF` → session `CTF` in `CTF/`
 
 ### fs.zsh
 
